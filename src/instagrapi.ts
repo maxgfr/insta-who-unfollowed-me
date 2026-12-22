@@ -165,8 +165,7 @@ export async function ensureInstagrapi(verbose = false): Promise<string> {
 
 /** A progress or prompt message the helper sends while it works. */
 export type HelperEvent =
-  | { event: 'step'; text: string }
-  | { event: 'prompt'; message: string };
+  { event: 'step'; text: string } | { event: 'prompt'; message: string };
 
 /** Parse one stdout line into a helper event, if it is one. */
 export function parseHelperEvent(line: string): HelperEvent | undefined {
