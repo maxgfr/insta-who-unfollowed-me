@@ -1,0 +1,10 @@
+# Security releases that request, which is unmaintained, does not allow in its
+# ranges. They only apply to this repository: npm ignores the overrides of an
+# installed package.
+#
+# tough-cookie 4 is left out on purpose: request creates its cookie jar in a way
+# that turns off the rejection of public suffixes there, and version 2 is only
+# vulnerable without that rejection.
+overrides:
+  'request>form-data': ^2.5.6
+  'request>qs': ^6.16.0
