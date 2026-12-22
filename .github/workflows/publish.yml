@@ -40,18 +40,15 @@ jobs:
       - name: Build
         run: pnpm build
 
+      # Not `pnpm release`: a package manager exports the keywords and the author of
+      # package.json as npm_package_keywords_* and npm_package_author, which
+      # semantic-release takes for secrets and replaces with [secure], links included
       - name: Release
-        run: pnpm release
+        run: node_modules/.bin/semantic-release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # Skipped when nothing was released. If it fails after a release, use "Run
-      # workflow" on main: a re-run would check out the commit before the release
+      # Does nothing when nothing was released. If it fails after a release, use
+      # "Run workflow" on the tag of that release
       - name: Publish to npm with OIDC
-        run: |
-          package="$(node -p "const p = require('./package.json'); p.name + '@' + p.version")"
-          if npm view "$package" version; then
-            echo "$package is already on npm: nothing to publish"
-          else
-            npm publish
-          fi
+        run: scripts/publish.sh
