@@ -128,7 +128,7 @@ it's you, then re-run the tool.
 | `--output <file>` | `-o` | Save results to file | - |
 | `--stats` | `-s` | Show detailed statistics | `false` |
 | `--verbose` | `-v` | Enable verbose output | `false` |
-| `--limit <number>` | `-l` | Limit the number of results | - |
+| `--limit <number>` | `-l` | Check only the first accounts you follow (all your followers are fetched in any case) | - |
 | `--theme <theme>` | `-t` | Color theme (light, dark, none) | `light` |
 | `--no-color` | | Disable colored output | - |
 | `--sort <option>` | | Sort results (username, username-desc, random) | - |
@@ -181,10 +181,10 @@ insta-who-unfollowed-me -e your@email.com -p yourpassword -o results.json -s
 insta-who-unfollowed-me -e your@email.com -p yourpassword -s
 ```
 
-### Limit Results
+### Limit the Accounts Checked
 
 ```bash
-# Limit to first 100 results
+# Check only the first 100 accounts you follow
 insta-who-unfollowed-me -e your@email.com -p yourpassword -l 100
 ```
 
@@ -295,13 +295,9 @@ user5,unfollower
 
 ## Color Themes
 
-### Light Theme (Default)
-- Bright, vibrant colors for better visibility
-- Optimized for light terminal backgrounds
-
-### Dark Theme
-- Muted, softer colors for dark terminals
-- Reduced eye strain in low-light environments
+### Light (Default) and Dark
+- Both currently use the standard colors of your terminal
+- Colors are off when the output is piped, in CI, and when `NO_COLOR` is set
 
 ### None
 - Plain text output without any colors
@@ -390,12 +386,9 @@ If you're rate-limited:
 
 ### Colors Not Showing
 
-If colors are not displaying:
-
-1. Check that your terminal supports ANSI colors
-2. Use `--theme light` or `--theme dark` explicitly
-3. Use `--no-color` to disable colors if preferred
-4. Set the `NO_COLOR` environment variable to disable colors globally
+Colors are off when the output is not a terminal (piped or redirected), in CI,
+with `--no-color` or `--theme none`, and when the `NO_COLOR` environment variable
+is set.
 
 ## License
 

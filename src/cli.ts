@@ -1,5 +1,5 @@
 import prompts from 'prompts';
-import { Command } from 'commander';
+import { Command, InvalidArgumentError } from 'commander';
 import { getUnfollowers } from './insta';
 import {
   UnfollowerResult,
@@ -104,7 +104,8 @@ function getCredentials(options: CliOptions): {
   sessionId: string;
 } {
   // Priority: CLI args > Environment variables > Interactive prompt
-  const email = options.email || process.env.INSTA_EMAIL || '';
+  const email =
+    options.email || options.username || process.env.INSTA_EMAIL || '';
   const password = options.password || process.env.INSTA_PASSWORD || '';
   const sessionId = options.sessionid || process.env.INSTA_SESSIONID || '';
 
@@ -160,7 +161,8 @@ async function outputResults(
 
     if (options.output) {
       await fs.writeFile(options.output, output, 'utf-8');
-      console.log(`\n${color.green('✓')} Results saved to ${options.output}`);
+      // On stderr, as the output on stdout is made to be piped
+      console.error(`\n${color.green('✓')} Results saved to ${options.output}`);
     }
   } else if (format === 'csv') {
     const csvOutput = convertToCSV(sortedResult);
@@ -168,7 +170,8 @@ async function outputResults(
 
     if (options.output) {
       await fs.writeFile(options.output, csvOutput, 'utf-8');
-      console.log(`\n${color.green('✓')} Results saved to ${options.output}`);
+      // On stderr, as the output on stdout is made to be piped
+      console.error(`\n${color.green('✓')} Results saved to ${options.output}`);
     }
   } else {
     // Text format
@@ -248,7 +251,9 @@ export function securePasswordPromptError(
 
 async function processUserInformations(options: CliOptions) {
   // Initialize colors based on options
-  initColors(options.noColor === false);
+  initColors(
+    options.color === false || options.theme === 'none' ? false : undefined,
+  );
   // --verbose prints diagnostics (and instagrapi's logs) as it goes: an animated
   // line would garble them, so progress falls back to one line per step.
   spinner.setAnimated(!options.verbose);
@@ -291,7 +296,7 @@ async function processUserInformations(options: CliOptions) {
   }
 
   if (options.verbose) {
-    console.log(
+    console.error(
       `${color.blue('🔍')} Checking unfollowers for: ${color.bright(
         sessionId ? 'browser session (sessionid)' : finalEmail,
       )}`,
@@ -362,6 +367,15 @@ async function processUserInformations(options: CliOptions) {
   }
 }
 
+/** Parses the value of --limit. */
+function parseLimit(value: string): number {
+  const limit = Number(value);
+  if (!Number.isInteger(limit) || limit < 1) {
+    throw new InvalidArgumentError('It must be a positive whole number.');
+  }
+  return limit;
+}
+
 export async function runCommand() {
   const program = new Command();
 
@@ -370,6 +384,10 @@ export async function runCommand() {
     .name('insta-who-unfollowed-me')
     .description('Utility to make it easy to track unfollowers on Instagram')
     .option('-e, --email <email>', 'Instagram email')
+    .option(
+      '-u, --username <email>',
+      'Instagram email (deprecated: use --email)',
+    )
     .option('-p, --password <password>', 'Instagram password')
     .option(
       '--sessionid <sessionid>',
@@ -385,8 +403,8 @@ export async function runCommand() {
     .option('-v, --verbose', 'Enable verbose output')
     .option(
       '-l, --limit <number>',
-      'Limit the number of results',
-      (value: string) => parseInt(value, 10),
+      'Check only the first accounts you follow',
+      parseLimit,
     )
     .option('-t, --theme <theme>', 'Color theme (light, dark, none)', 'light')
     .option('--no-color', 'Disable colored output')
@@ -397,5 +415,5 @@ export async function runCommand() {
     )
     .action((options) => processUserInformations(options));
 
-  program.parse();
+  await program.parseAsync();
 }

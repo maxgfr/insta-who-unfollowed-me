@@ -178,6 +178,8 @@ export type ChallengeHandler = () => Promise<string>;
  */
 export interface CliOptions {
   email?: string;
+  /** Deprecated alias of `email`. */
+  username?: string;
   password?: string;
   sessionid?: string;
   format?: 'text' | 'json' | 'csv';
@@ -186,7 +188,8 @@ export interface CliOptions {
   verbose?: boolean;
   limit?: number;
   theme?: 'light' | 'dark' | 'none';
-  noColor?: boolean;
+  /** False with --no-color, true otherwise. */
+  color?: boolean;
   sort?: 'username' | 'username-desc' | 'random';
 }
 

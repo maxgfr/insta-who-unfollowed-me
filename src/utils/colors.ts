@@ -150,7 +150,8 @@ export function enableColors(): void {
  */
 export function areColorsSupported(): boolean {
   // Check if we're in a TTY
-  if (process.stdout.isTTY === false) {
+  // (isTTY is undefined, not false, when the output is piped)
+  if (!process.stdout.isTTY) {
     return false;
   }
 

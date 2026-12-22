@@ -28,7 +28,10 @@ interface FeedUser {
  * Options controlling how unfollowers are fetched.
  */
 export interface GetUnfollowersOptions {
-  /** Cap the number of followers/following fetched per feed. */
+  /**
+   * Check only the first `limit` accounts you follow. All followers are still
+   * fetched: with a partial list, followers beyond it would look like unfollowers.
+   */
   limit?: number;
   /** Called when Instagram requires a verification challenge; should resolve with the code. */
   onChallenge?: ChallengeHandler;
@@ -460,7 +463,7 @@ async function fetchFollowData(
   spinner.start('Fetching your followers');
   const followers = await getAllItemsFromFeed(
     ig.feed.accountFollowers(userId),
-    limit,
+    undefined,
     (count) => spinner.update(`Fetching your followers… ${count}`),
   );
   spinner.update('Fetching the accounts you follow');
