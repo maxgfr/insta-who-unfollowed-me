@@ -83,6 +83,19 @@ export class InstagramError extends Error {
         });
       }
 
+      // request-promise keeps the error of Node, and its code, in `cause`
+      const { cause = error } = error as { cause?: { code?: string } };
+      const code = (cause as { code?: string }).code ?? '';
+      if (/CERT|UNABLE_TO_(GET|VERIFY)/.test(code)) {
+        return new InstagramError(
+          `The certificate of the server cannot be trusted, so nothing was sent to it ` +
+            `(${code}). Behind a proxy that inspects the traffic, set ` +
+            `NODE_EXTRA_CA_CERTS to its certificate.`,
+          InstagramErrorType.NETWORK_ERROR,
+          { originalError: error.message },
+        );
+      }
+
       const message = error.message.toLowerCase();
 
       if (
@@ -147,12 +160,16 @@ export class InstagramError extends Error {
  */
 export interface UnfollowerResult {
   unfollowers: string[];
+  /** Present when `limit` left out some of the accounts you follow. */
+  partial?: true;
   stats: {
     followers: number;
+    /** The accounts checked: not all those you follow when `partial` is set. */
     following: number;
     unfollowers: number;
     mutual: number;
-    ratio: number;
+    /** Null when `partial` is set: it needs all the accounts you follow. */
+    ratio: number | null;
   };
 }
 
@@ -184,6 +201,8 @@ export interface CliOptions {
   sessionid?: string;
   format?: 'text' | 'json' | 'csv';
   output?: string;
+  /** Replace the output file even when it is not an earlier export. */
+  force?: boolean;
   stats?: boolean;
   verbose?: boolean;
   limit?: number;

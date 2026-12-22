@@ -18,7 +18,11 @@ import fs from 'fs/promises';
 import path from 'path';
 import { IgApiClient } from 'instagram-private-api';
 import { InstagramError, InstagramErrorType } from './types';
-import { getSessionDir, getSessionFilePath } from './session';
+import {
+  getLegacySessionFilePath,
+  getSessionDir,
+  getSessionFilePath,
+} from './session';
 import { spinner } from './utils/spinner';
 
 /** Pinned so a new upstream release can't change the login under our feet. */
@@ -73,7 +77,7 @@ export function venvPython(
 /**
  * Run a command and resolve with its exit code. Its output is shown live with
  * `--verbose`; otherwise it's held back (the spinner owns the line) and only
- * printed if the command fails.
+ * printed if the command fails. Always on stderr: stdout is for the results.
  */
 function run(
   command: string,
@@ -82,11 +86,7 @@ function run(
 ): Promise<number> {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
-      stdio: [
-        'ignore',
-        verbose ? 'inherit' : 'pipe',
-        verbose ? 'inherit' : 'pipe',
-      ],
+      stdio: verbose ? ['ignore', 2, 2] : ['ignore', 'pipe', 'pipe'],
     });
     let output = '';
     child.stdout?.on('data', (chunk) => (output += chunk));
@@ -231,7 +231,10 @@ export async function loginWithInstagrapi(
 ): Promise<InstagrapiSession> {
   const { verbose = false, onPrompt } = options;
   const python = await ensureInstagrapi(verbose);
-  const settingsPath = getSessionFilePath(username);
+
+  // Set when nobody could be asked for a code: it says more than the helper's
+  // own error, which only knows that no answer came.
+  let promptError: unknown;
 
   spinner.start('Starting instagrapi');
   const { stdout, stderr, exitCode } = await new Promise<{
@@ -255,7 +258,16 @@ export async function loginWithInstagrapi(
         return;
       }
       spinner.stop();
-      const code = onPrompt ? await onPrompt(event.message) : '';
+      let code: string;
+      try {
+        code = onPrompt ? await onPrompt(event.message) : '';
+      } catch (error) {
+        // The end of stdin tells the helper to give up. It then saves the device
+        // and exits by itself, so that the next attempt comes from the same phone.
+        promptError = error;
+        child.stdin.end();
+        return;
+      }
       child.stdin.write(`${code}\n`);
       spinner.start('Verifying the code');
     };
@@ -286,11 +298,17 @@ export async function loginWithInstagrapi(
       `${JSON.stringify({
         username,
         password,
-        settings_path: settingsPath,
+        settings_path: getSessionFilePath(username),
+        legacy_settings_path: getLegacySessionFilePath(username),
         verbose,
       })}\n`,
     );
   });
+
+  if (promptError) {
+    spinner.stop();
+    throw promptError;
+  }
 
   try {
     const session = parseHelperOutput(stdout, exitCode);

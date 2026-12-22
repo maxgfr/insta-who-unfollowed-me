@@ -21,7 +21,40 @@ import { spinner } from './utils/spinner';
 
 /** Minimal shape we rely on from a follower/following feed item. */
 interface FeedUser {
+  /** The numeric id of the account, which never changes. */
+  pk?: number | string;
   username: string;
+}
+
+/** What identifies an account: its id, as the username can change at any time. */
+const accountKey = ({ pk, username }: FeedUser): string =>
+  String(pk ?? username);
+
+/** The accounts read from a feed. */
+interface FeedAccounts {
+  users: FeedUser[];
+  /** Whether the limit left some accounts out. */
+  truncated: boolean;
+}
+
+/**
+ * Creates the client. instagram-private-api sends every request, and so the
+ * session, with `strictSSL: false`: any server could pass for Instagram. Its
+ * defaults cannot change that, only the options of each request can.
+ */
+export function createClient(): IgApiClient {
+  const ig = new IgApiClient();
+  const send = ig.request.send.bind(ig.request) as (
+    options: object,
+    onlyCheckHttpStatus?: boolean,
+  ) => Promise<never>;
+  ig.request.send = (options: object, onlyCheckHttpStatus?: boolean) =>
+    send(
+      // rejectUnauthorized also wins over NODE_TLS_REJECT_UNAUTHORIZED=0
+      { ...options, strictSSL: true, rejectUnauthorized: true },
+      onlyCheckHttpStatus,
+    );
+  return ig;
 }
 
 /**
@@ -260,7 +293,7 @@ export async function getUnfollowers(
 
   const session = sessionId ? parseSessionId(sessionId) : undefined;
 
-  const ig = new IgApiClient();
+  const ig = createClient();
   if (session) {
     ig.state.generateDevice(session.userId);
     // Replace the library's outdated bundled app version (Instagram rejects it
@@ -286,7 +319,7 @@ export async function getUnfollowers(
   }
 
   try {
-    let data: { followers: FeedUser[]; following: FeedUser[] };
+    let data: FollowData;
     try {
       data = await fetchFollowData(ig, limit);
     } catch (error) {
@@ -320,7 +353,7 @@ export async function getUnfollowers(
       }
     }
 
-    return computeResult(data.followers, data.following);
+    return computeResult(data);
   } catch (error) {
     if (session && isSessionRejected(error)) {
       throw new InstagramError(
@@ -447,6 +480,12 @@ async function resolveChallenge(
   }
 }
 
+/** The two follow lists. Only the second one can be truncated. */
+interface FollowData {
+  followers: FeedUser[];
+  following: FeedAccounts;
+}
+
 /**
  * Fetch followers and following.
  *
@@ -457,24 +496,24 @@ async function resolveChallenge(
 async function fetchFollowData(
   ig: IgApiClient,
   limit?: number,
-): Promise<{ followers: FeedUser[]; following: FeedUser[] }> {
+): Promise<FollowData> {
   const userId = ig.state.cookieUserId;
 
   spinner.start('Fetching your followers');
-  const followers = await getAllItemsFromFeed(
+  const { users: followers } = await getAccountsFromFeed(
     ig.feed.accountFollowers(userId),
     undefined,
     (count) => spinner.update(`Fetching your followers… ${count}`),
   );
   spinner.update('Fetching the accounts you follow');
   await delay(config.rateLimit.minDelay);
-  const following = await getAllItemsFromFeed(
+  const following = await getAccountsFromFeed(
     ig.feed.accountFollowing(userId),
     limit,
     (count) => spinner.update(`Fetching the accounts you follow… ${count}`),
   );
   spinner.succeed(
-    `Fetched ${followers.length} followers and ${following.length} followings`,
+    `Fetched ${followers.length} followers and ${following.users.length} followings`,
   );
 
   return { followers, following };
@@ -483,58 +522,59 @@ async function fetchFollowData(
 /**
  * Compute the unfollowers list and statistics from the two follow lists.
  */
-function computeResult(
-  followers: ReadonlyArray<FeedUser>,
-  following: ReadonlyArray<FeedUser>,
-): UnfollowerResult {
-  const followersUsername = new Set(followers.map(({ username }) => username));
-  const followingUsername = new Set(following.map(({ username }) => username));
+function computeResult({ followers, following }: FollowData): UnfollowerResult {
+  const { users, truncated } = following;
+  const followerKeys = new Set(followers.map(accountKey));
 
-  const unfollowers = following
-    .filter(({ username }) => !followersUsername.has(username))
+  const unfollowers = users
+    .filter((user) => !followerKeys.has(accountKey(user)))
     .map(({ username }) => username);
-
-  const mutual = followers.filter(({ username }) =>
-    followingUsername.has(username),
-  ).length;
 
   return {
     unfollowers,
+    ...(truncated && { partial: true }),
     stats: {
       followers: followers.length,
-      following: following.length,
+      following: users.length,
       unfollowers: unfollowers.length,
-      mutual,
-      ratio: following.length > 0 ? followers.length / following.length : 0,
+      mutual: users.length - unfollowers.length,
+      // Without all the accounts you follow, there is no ratio to give
+      ratio: truncated
+        ? null
+        : users.length > 0
+          ? followers.length / users.length
+          : 0,
     },
   };
 }
 
 /**
- * Fetches all items from an Instagram feed with an optional limit.
+ * Fetches the accounts of an Instagram feed, up to an optional limit. Instagram
+ * can return an account on two pages when the list changes in between: it counts
+ * once.
  *
- * @param feed - The Instagram feed to fetch items from
- * @param limit - Optional limit on the number of items to fetch
+ * @param feed - The Instagram feed to fetch accounts from
+ * @param limit - Optional limit on the number of accounts to fetch
  * @param onProgress - Called with the running count after each page
- * @returns Promise resolving to an array of feed items
  */
-async function getAllItemsFromFeed<T>(
-  feed: Feed<unknown, T>,
-  limit?: number,
+async function getAccountsFromFeed(
+  feed: Feed<unknown, FeedUser>,
+  limit = Infinity,
   onProgress?: (count: number) => void,
-): Promise<T[]> {
-  let items: T[] = [];
+): Promise<FeedAccounts> {
+  const users = new Map<string, FeedUser>();
   do {
-    const batch = await feed.items();
-    items = items.concat(batch);
-    onProgress?.(limit ? Math.min(items.length, limit) : items.length);
-
-    if (limit && items.length >= limit) {
-      return items.slice(0, limit);
+    for (const user of await feed.items()) {
+      const key = accountKey(user);
+      if (!users.has(key) && users.size === limit) {
+        return { users: [...users.values()], truncated: true };
+      }
+      users.set(key, user);
     }
-  } while (feed.isMoreAvailable());
+    onProgress?.(users.size);
+  } while (feed.isMoreAvailable() && users.size < limit);
 
-  return items;
+  return { users: [...users.values()], truncated: feed.isMoreAvailable() };
 }
 
 /** Resolve after `ms` milliseconds. */

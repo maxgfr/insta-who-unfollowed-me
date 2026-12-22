@@ -4,16 +4,20 @@ import { config } from './config';
 
 const SESSION = '123456789%3AabcdefghijklmnopQRST%3A5%3Axyz';
 
-/** A feed that serves the usernames in pages, as Instagram does. */
-function fakeFeed(usernames: string[], pageSize = 2) {
+type Account = string | { pk: number | string; username: string };
+
+/** A feed that serves the accounts in pages, as Instagram does. */
+function fakeFeed(accounts: Account[], pageSize = 2) {
   let served = 0;
   return {
     items: jest.fn(async () => {
-      const page = usernames.slice(served, served + pageSize);
+      const page = accounts.slice(served, served + pageSize);
       served += pageSize;
-      return page.map((username) => ({ username }));
+      return page.map((account) =>
+        typeof account === 'string' ? { username: account } : account,
+      );
     }),
-    isMoreAvailable: () => served < usernames.length,
+    isMoreAvailable: () => served < accounts.length,
   };
 }
 
@@ -21,7 +25,11 @@ describe('getUnfollowers', () => {
   const originalDelay = config.rateLimit.minDelay;
 
   /** Runs with fake feeds in place of the network. */
-  async function run(followers: string[], following: string[], limit?: number) {
+  async function run(
+    followers: Account[],
+    following: Account[],
+    limit?: number,
+  ) {
     const followingFeed = fakeFeed(following);
     const feeds = Object.getPrototypeOf(new IgApiClient().feed);
     jest
@@ -67,5 +75,55 @@ describe('getUnfollowers', () => {
     expect(result.unfollowers).toEqual(['x']);
     // The accounts you follow stop at the limit
     expect(pages).toBe(1);
+  });
+
+  it('says when the limit left accounts out, and gives no ratio then', async () => {
+    const { result } = await run(['b', 'a'], ['a', 'x'], 1);
+    expect(result).toEqual({
+      unfollowers: [],
+      partial: true,
+      stats: {
+        followers: 2,
+        following: 1,
+        unfollowers: 0,
+        mutual: 1,
+        ratio: null,
+      },
+    });
+  });
+
+  it('is complete when the limit is not reached, or is the exact count', async () => {
+    const complete = await run(['b', 'a'], ['a', 'x']);
+    expect(complete.result.stats.ratio).toBe(1);
+    for (const limit of [2, 3]) {
+      const { result } = await run(['b', 'a'], ['a', 'x'], limit);
+      expect(result).toEqual(complete.result);
+    }
+  });
+
+  it('counts an account once, even when it is on two pages', async () => {
+    const { result } = await run(['a', 'b', 'a'], ['z', 'a', 'z', 'y']);
+    expect(result).toEqual({
+      unfollowers: ['z', 'y'],
+      stats: {
+        followers: 2,
+        following: 3,
+        unfollowers: 2,
+        mutual: 1,
+        ratio: 2 / 3,
+      },
+    });
+  });
+
+  it('recognizes an account whose name changed between the two lists', async () => {
+    const { result } = await run(
+      [{ pk: '17841400000000001', username: 'old_name' }],
+      [
+        { pk: '17841400000000001', username: 'new_name' },
+        { pk: 2, username: 'old_name' },
+      ],
+    );
+    expect(result.unfollowers).toEqual(['old_name']);
+    expect(result.stats.mutual).toBe(1);
   });
 });

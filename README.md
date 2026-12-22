@@ -8,7 +8,7 @@ Utility to make it easy to track unfollowers on Instagram.
 
 - 📊 **Track Unfollowers**: Find users who don't follow you back
 - 🔐 **Secure**: Supports environment variables for credentials
-- 📝 **Multiple Output Formats**: Text and JSON support
+- 📝 **Multiple Output Formats**: Text, JSON and CSV
 - 💾 **Save Results**: Export results to a file
 - 📈 **Statistics**: View detailed statistics about your followers
 - 🎨 **Color Themes**: Customizable color themes (light, dark, none)
@@ -90,8 +90,8 @@ stays valid until you log out of that browser session.
 ### Login Sessions & Challenges
 
 instagrapi performs the password login and saves the session, together with its
-device identity, to `~/.insta-who-unfollowed-me/<account>.instagrapi.json` (one
-file per account, user-only permissions). Later runs reuse and validate that
+device identity, to `~/.insta-who-unfollowed-me/<account>-<hash>.instagrapi.json`
+(one file per account, user-only permissions). Later runs reuse and validate that
 session instead of logging in from scratch, which is the most reliable way to
 avoid Instagram's `checkpoint_required` challenges. The Node side then fetches
 your followers **as the same device** (same ids, app version and user agent), so
@@ -100,12 +100,14 @@ another.
 
 Progress shows as it goes (the first run also sets up instagrapi). When
 Instagram asks for a verification code (sent by email or SMS) or your
-two-factor code, you're prompted for it in the terminal:
+two-factor code, you're prompted for it in the terminal. What you type is masked,
+and the questions never end up in the results you redirect to a file. Without a
+terminal (cron, CI) nobody can answer: the tool then stops with exit code 1.
 
 ```
 ✔ instagrapi 3.0.15 installed in ~/.insta-who-unfollowed-me/python
 🔐 Instagram sent a verification code by email.
-✔ Enter the code: … 123456
+✔ Enter the code: … ******
 ✔ Logged in as your@email.com
 ⠹ Fetching your followers… 1200
 ```
@@ -113,6 +115,12 @@ two-factor code, you're prompted for it in the terminal:
 If a checkpoint keeps firing, log in to Instagram once from your browser, confirm
 it's you, then re-run the tool.
 
+> Upgrading from 1.7.1 or earlier: a session file named
+> `<account>.instagrapi.json` keeps working. Two accounts such as `a.b@…` and
+> `a_b@…` shared that name, so the tool first asks Instagram whose session it is,
+> then saves its own copy under the new name. The old file is left in place, and
+> you can delete it after that.
+>
 > Upgrading from 1.5.x or earlier: the old `~/.insta-who-unfollowed-me/<account>.json`
 > session files are no longer used and can be deleted.
 
@@ -125,7 +133,8 @@ it's you, then re-run the tool.
 | `--password <password>` | `-p` | Instagram password | Prompt |
 | `--sessionid <sessionid>` | - | `sessionid` cookie from instagram.com, replaces email/password (env: `INSTA_SESSIONID`) | - |
 | `--format <format>` | `-f` | Output format (text, json, or csv) | `text` |
-| `--output <file>` | `-o` | Save results to file | - |
+| `--output <file>` | `-o` | Save results to file ([an existing file is protected](#save-results-to-file)) | - |
+| `--force` | | Replace the output file even when it is not an earlier export | `false` |
 | `--stats` | `-s` | Show detailed statistics | `false` |
 | `--verbose` | `-v` | Enable verbose output | `false` |
 | `--limit <number>` | `-l` | Check only the first accounts you follow (all your followers are fetched in any case) | - |
@@ -174,6 +183,10 @@ insta-who-unfollowed-me -e your@email.com -p yourpassword -o results.json
 insta-who-unfollowed-me -e your@email.com -p yourpassword -o results.json -s
 ```
 
+With the text format, the file is in JSON. A file that already exists is replaced
+only when it is empty or an earlier export (JSON or CSV) of this tool. For any
+other file the tool stops before it logs in, unless you add `--force`.
+
 ### Show Statistics
 
 ```bash
@@ -187,6 +200,11 @@ insta-who-unfollowed-me -e your@email.com -p yourpassword -s
 # Check only the first 100 accounts you follow
 insta-who-unfollowed-me -e your@email.com -p yourpassword -l 100
 ```
+
+When you follow more accounts than the limit, the results are partial and say so:
+the text names the accounts it covers, the JSON has `"partial": true`, and JSON and
+CSV print a warning on stderr. `following` is then the number of accounts checked,
+and there is no follow ratio (`null` in JSON, empty in CSV).
 
 ### Verbose Mode
 
@@ -293,6 +311,20 @@ user4,unfollower
 user5,unfollower
 ```
 
+With `--stats`, a second table follows after an empty line:
+
+```csv
+username,type
+user1,unfollower
+
+statistic,value
+followers,1000
+following,500
+unfollowers,1
+mutual,499
+ratio,2
+```
+
 ## Color Themes
 
 ### Light (Default) and Dark
@@ -320,6 +352,9 @@ The tool will automatically retry up to 3 times with a 2-second delay between at
 - **Never commit credentials**: Avoid hardcoding passwords in scripts
 - **Use environment variables**: Store credentials in environment variables
 - **Clear terminal history**: Use `history -c` after running with credentials
+- **Certificates are checked**: your session is only sent to a server that proves to
+  be Instagram. Behind a proxy that inspects HTTPS (some companies), point
+  `NODE_EXTRA_CA_CERTS` at the certificate of that proxy, or the requests fail
 - **Use a dedicated account**: Consider using a secondary Instagram account
 
 ## Troubleshooting

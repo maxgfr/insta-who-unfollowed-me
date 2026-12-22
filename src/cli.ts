@@ -12,7 +12,9 @@ import { config } from './config';
 import { initColors, color } from './utils/colors';
 import { spinner } from './utils/spinner';
 import packageJson from '../package.json';
+import { randomUUID } from 'crypto';
 import fs from 'fs/promises';
+import path from 'path';
 import { openSync } from 'fs';
 import { ReadStream } from 'tty';
 
@@ -66,11 +68,21 @@ function getInteractiveInput(): InteractiveInput | null {
   }
 }
 
+/**
+ * Where to show the prompts: stderr, as stdout can be a file with the results,
+ * unless only stdout is still the terminal.
+ */
+function promptOutput(): NodeJS.WriteStream {
+  return !process.stderr.isTTY && process.stdout.isTTY
+    ? process.stdout
+    : process.stderr;
+}
+
 async function promptUser(
   stdin: NodeJS.ReadStream,
 ): Promise<Partial<PromptResult>> {
   const { email, password } = await prompts(
-    questions.map((q) => ({ ...q, stdin })),
+    questions.map((q) => ({ ...q, stdin, stdout: promptOutput() })),
   );
   return { email, password };
 }
@@ -78,23 +90,34 @@ async function promptUser(
 /**
  * Interactive code prompt: shown when Instagram asks for a verification or 2FA
  * code (during the instagrapi login, or a challenge mid-fetch). Reads from the
- * controlling terminal so it works even when stdin is piped.
+ * controlling terminal so it works even when stdin is piped. The code is masked:
+ * it opens the account as much as the password does.
  *
  * @returns The trimmed code, or an empty string if the user submitted nothing.
+ * @throws {InstagramError} CHALLENGE_REQUIRED when there is no terminal to ask in.
  */
 async function promptCode(message: string): Promise<string> {
-  console.error(`${color.yellow('🔐')} ${message}`);
   const input = getInteractiveInput();
+  if (!input) {
+    throw new InstagramError(
+      `${message} There is no interactive terminal to enter it in. Run the tool ` +
+        'once in a terminal: the session is then saved for the next runs. Or log ' +
+        'in with INSTA_SESSIONID, which needs no code.',
+      InstagramErrorType.CHALLENGE_REQUIRED,
+    );
+  }
+  console.error(`${color.yellow('🔐')} ${message}`);
   try {
     const { code } = await prompts({
-      type: 'text',
+      type: 'password',
       name: 'code',
       message: 'Enter the code:',
-      stdin: input?.stream ?? process.stdin,
+      stdin: input.stream,
+      stdout: promptOutput(),
     });
     return (code || '').toString().trim();
   } finally {
-    input?.close();
+    input.close();
   }
 }
 
@@ -130,16 +153,97 @@ function sortUnfollowers(
   }
 }
 
-function convertToCSV(result: UnfollowerResult): string {
-  const headers = ['username', 'type'];
-  const rows = result.unfollowers.map((username) => [username, 'unfollower']);
+const CSV_HEADER = 'username,type';
 
-  const csvContent = [
-    headers.join(','),
-    ...rows.map((row) => row.join(',')),
-  ].join('\n');
+/** The unfollowers, then with `stats` a second table after an empty line. */
+function convertToCSV(result: UnfollowerResult, stats = false): string {
+  const lines = [
+    CSV_HEADER,
+    ...result.unfollowers.map((username) => `${username},unfollower`),
+  ];
+  if (stats) {
+    lines.push('', 'statistic,value');
+    for (const [name, value] of Object.entries(result.stats)) {
+      lines.push(`${name},${value ?? ''}`);
+    }
+  }
+  return lines.join('\n');
+}
 
-  return csvContent;
+/** Whether the content of a file is a JSON or CSV export of this tool. */
+function isExport(content: string): boolean {
+  const [header, ...rows] = content.trimEnd().split(/\r?\n/);
+  if (header === CSV_HEADER) {
+    const end = rows.indexOf('');
+    const users = end === -1 ? rows : rows.slice(0, end);
+    return (
+      users.every((row) => /^[^,]+,unfollower$/.test(row)) &&
+      (end === -1 || rows[end + 1] === 'statistic,value')
+    );
+  }
+  try {
+    const data = JSON.parse(content);
+    return Array.isArray(data.unfollowers) && 'followers' in data.stats;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Checks that the results can go to a file without losing what it holds.
+ *
+ * @returns An error message, or `null` when the file can be written.
+ */
+async function outputFileError(
+  file: string,
+  force = false,
+): Promise<string | null> {
+  try {
+    const stats = await fs.stat(file);
+    if (stats.isDirectory()) return `${file} is a folder.`;
+    if (force || !stats.isFile() || stats.size === 0) return null;
+    if (isExport(await fs.readFile(file, 'utf-8'))) return null;
+    return (
+      `${file} already exists and is not an earlier export of this tool. ` +
+      `Choose another file, or add --force to replace it.`
+    );
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      return `Cannot use ${file}: ${(error as Error).message}`;
+    }
+    const folder = path.dirname(file);
+    return await fs.access(folder).then(
+      () => null,
+      () => `Cannot use ${file}: the folder ${folder} does not exist.`,
+    );
+  }
+}
+
+/** Writes the results. A failure leaves the previous export as it was. */
+async function saveOutput(content: string, options: CliOptions): Promise<void> {
+  const file = options.output as string;
+  // Fetching takes minutes: the file may have been created or changed since
+  const refused = await outputFileError(file, options.force);
+  if (refused) throw new Error(refused);
+
+  const target = await fs.realpath(file).catch(() => file);
+  const previous = await fs.stat(target).catch(() => null);
+  if (previous && !previous.isFile()) {
+    await fs.writeFile(target, content, 'utf-8'); // e.g. /dev/stderr, a pipe
+    return;
+  }
+  const temporary = `${target}.${randomUUID()}.tmp`;
+  try {
+    await fs.writeFile(temporary, content, {
+      encoding: 'utf-8',
+      flag: 'wx',
+      mode: previous?.mode,
+    });
+    await fs.rename(temporary, target);
+  } catch (error) {
+    await fs.rm(temporary, { force: true });
+    throw error;
+  }
 }
 
 async function outputResults(
@@ -154,22 +258,29 @@ async function outputResults(
     options.sort as SortOption | undefined,
   );
   const sortedResult = { ...result, unfollowers: sortedUnfollowers };
+  const scope = `first ${result.stats.following} accounts you follow`;
+
+  if (result.partial && format !== 'text') {
+    console.error(
+      `${color.yellow('⚠️')} Partial results: only the ${scope} were checked (--limit).`,
+    );
+  }
 
   if (format === 'json') {
     const output = JSON.stringify(sortedResult, null, 2);
     console.log(output);
 
     if (options.output) {
-      await fs.writeFile(options.output, output, 'utf-8');
+      await saveOutput(output, options);
       // On stderr, as the output on stdout is made to be piped
       console.error(`\n${color.green('✓')} Results saved to ${options.output}`);
     }
   } else if (format === 'csv') {
-    const csvOutput = convertToCSV(sortedResult);
+    const csvOutput = convertToCSV(sortedResult, options.stats);
     console.log(csvOutput);
 
     if (options.output) {
-      await fs.writeFile(options.output, csvOutput, 'utf-8');
+      await saveOutput(csvOutput, options);
       // On stderr, as the output on stdout is made to be piped
       console.error(`\n${color.green('✓')} Results saved to ${options.output}`);
     }
@@ -181,11 +292,13 @@ async function outputResults(
 
     if (sortedResult.unfollowers.length === 0) {
       console.log(
-        `\n${color.green('✅')} No unfollowers found! Everyone follows you back.`,
+        result.partial
+          ? `\n${color.green('✅')} No unfollowers found among the ${scope}.`
+          : `\n${color.green('✅')} No unfollowers found! Everyone follows you back.`,
       );
     } else {
       console.log(
-        `\nFound ${color.yellow(sortedResult.unfollowers.length.toString())} user(s) who don't follow you back:\n`,
+        `\nFound ${color.yellow(sortedResult.unfollowers.length.toString())} user(s) who don't follow you back${result.partial ? `, among the ${scope}` : ''}:\n`,
       );
       sortedResult.unfollowers.forEach((username: string, index: number) => {
         console.log(
@@ -202,7 +315,9 @@ async function outputResults(
         `  Followers:      ${color.bright(sortedResult.stats.followers.toString())}`,
       );
       console.log(
-        `  Following:      ${color.bright(sortedResult.stats.following.toString())}`,
+        `  Following:      ${color.bright(sortedResult.stats.following.toString())}${
+          result.partial ? ' checked, you follow more (--limit)' : ''
+        }`,
       );
       console.log(
         `  Unfollowers:     ${color.yellow(sortedResult.stats.unfollowers.toString())}`,
@@ -211,13 +326,14 @@ async function outputResults(
         `  Mutual:          ${color.green(sortedResult.stats.mutual.toString())}`,
       );
       console.log(
-        `  Follow Ratio:    ${color.blue(sortedResult.stats.ratio.toFixed(2))}`,
+        `  Follow Ratio:    ${color.blue(
+          sortedResult.stats.ratio?.toFixed(2) ?? 'unknown with --limit',
+        )}`,
       );
     }
 
     if (options.output) {
-      const output = JSON.stringify(sortedResult, null, 2);
-      await fs.writeFile(options.output, output, 'utf-8');
+      await saveOutput(JSON.stringify(sortedResult, null, 2), options);
       console.log(`\n${color.green('✓')} Results saved to ${options.output}`);
     }
   }
@@ -258,6 +374,14 @@ async function processUserInformations(options: CliOptions) {
   // line would garble them, so progress falls back to one line per step.
   spinner.setAnimated(!options.verbose);
 
+  // Before the login, as fetching the lists takes minutes
+  const refused =
+    options.output && (await outputFileError(options.output, options.force));
+  if (refused) {
+    console.error(`${color.red('❌')} ${refused}`);
+    process.exit(1);
+  }
+
   const { email, password, sessionId } = getCredentials(options);
 
   // Prompt for missing credentials (a browser session replaces them entirely)
@@ -273,18 +397,24 @@ async function processUserInformations(options: CliOptions) {
       !finalPassword,
       input !== null,
     );
-    if (insecureError) {
+    if (insecureError || !input) {
       input?.close();
-      console.error(`${color.red('❌')} ${insecureError}`);
+      console.error(
+        `${color.red('❌')} ${
+          insecureError ??
+          'Cannot ask for your email: no interactive terminal is available. ' +
+            'Provide it with INSTA_EMAIL or -e.'
+        }`,
+      );
       process.exit(1);
     }
 
     try {
-      const prompted = await promptUser(input?.stream ?? process.stdin);
+      const prompted = await promptUser(input.stream);
       if (!finalEmail) finalEmail = prompted.email || '';
       if (!finalPassword) finalPassword = prompted.password || '';
     } finally {
-      input?.close();
+      input.close();
     }
   }
 
@@ -358,7 +488,14 @@ async function processUserInformations(options: CliOptions) {
   }
 
   if (result) {
-    await outputResults(result, options);
+    try {
+      await outputResults(result, options);
+    } catch (error) {
+      console.error(
+        `${color.red('❌')} Results not saved: ${(error as Error).message}`,
+      );
+      process.exit(1);
+    }
   } else {
     console.error(
       `\n${color.red('❌')} Failed to get unfollowers after ${config.maxRetries} retries.`,
@@ -398,7 +535,11 @@ export async function runCommand() {
       'Output format (text, json, or csv)',
       'text',
     )
-    .option('-o, --output <file>', 'Save results to file')
+    .option(
+      '-o, --output <file>',
+      'Save results to file (an earlier export is replaced)',
+    )
+    .option('--force', 'Replace the output file whatever it holds')
     .option('-s, --stats', 'Show detailed statistics')
     .option('-v, --verbose', 'Enable verbose output')
     .option(

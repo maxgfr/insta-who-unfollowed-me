@@ -7,6 +7,7 @@
  * session (and its device identity) one file per account under the user's home
  * directory, never inside a repo, so auth cookies can't be committed by accident.
  */
+import { createHash } from 'crypto';
 import os from 'os';
 import path from 'path';
 
@@ -24,16 +25,36 @@ export function getSessionDir(): string {
   );
 }
 
-/**
- * Resolve the instagrapi settings file for an account. The email is lower-cased
- * and reduced to filesystem-safe characters so it forms a stable, readable
- * filename (e.g. `maxime_gmail_com.instagrapi.json`).
- */
-export function getSessionFilePath(email: string): string {
-  const safe = email
-    .trim()
-    .toLowerCase()
+/** The email as Instagram compares it: neither case nor outer spaces matter. */
+function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
+
+/** A readable, filesystem-safe form of the email. Several emails can share it. */
+function safeName(email: string): string {
+  const safe = normalizeEmail(email)
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '');
-  return path.join(getSessionDir(), `${safe || 'default'}.instagrapi.json`);
+  return safe || 'default';
+}
+
+/**
+ * Resolve the instagrapi settings file for an account: a readable name, then a
+ * hash of the email so that `a.b@…` and `a_b@…` never share a session (e.g.
+ * `maxime_gmail_com-1f0c5a9e2b7d.instagrapi.json`).
+ */
+export function getSessionFilePath(email: string): string {
+  const hash = createHash('sha256').update(normalizeEmail(email)).digest('hex');
+  return path.join(
+    getSessionDir(),
+    `${safeName(email)}-${hash.slice(0, 12)}.instagrapi.json`,
+  );
+}
+
+/**
+ * The file used up to version 1.7.1, without the hash. It can hold the session
+ * of another account, so its owner must be checked before it is used.
+ */
+export function getLegacySessionFilePath(email: string): string {
+  return path.join(getSessionDir(), `${safeName(email)}.instagrapi.json`);
 }

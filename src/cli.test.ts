@@ -1,4 +1,12 @@
-import { mkdtempSync, readFileSync, rmSync } from 'fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'fs';
 import os from 'os';
 import path from 'path';
 import { runCommand, securePasswordPromptError } from './cli';
@@ -101,6 +109,126 @@ describe('runCommand', () => {
       if (original) Object.defineProperty(process.stdout, 'isTTY', original);
       else delete (process.stdout as { isTTY?: boolean }).isTTY;
     }
+  });
+
+  const stopOnExit = () =>
+    jest.spyOn(process, 'exit').mockImplementation((code) => {
+      throw new Error(`exit ${code}`);
+    });
+
+  it('does not present a partial check as a full one', async () => {
+    getUnfollowersMock.mockResolvedValue({
+      unfollowers: [],
+      partial: true,
+      stats: {
+        followers: 2,
+        following: 1,
+        unfollowers: 0,
+        mutual: 1,
+        ratio: null,
+      },
+    });
+    await run('-e', 'a', '-p', 'b', '-l', '1', '-s');
+    expect(printed(stdout)).not.toContain('Everyone');
+    expect(printed(stdout)).toContain('among the first 1 accounts you follow');
+    expect(printed(stdout)).toContain('unknown with --limit');
+
+    stdout.mockClear();
+    await run('-e', 'a', '-p', 'b', '-l', '1', '-f', 'json');
+    expect(JSON.parse(printed(stdout))).toMatchObject({
+      partial: true,
+      stats: { ratio: null },
+    });
+
+    stdout.mockClear();
+    await run('-e', 'a', '-p', 'b', '-l', '1', '-f', 'csv', '-s');
+    expect(printed(stdout)).toMatch(/^ratio,$/m);
+    expect(printed(stderr)).toContain('Partial results');
+  });
+
+  it('adds the statistics to a CSV only with --stats', async () => {
+    const users = 'username,type\nbob,unfollower\nalice,unfollower';
+    await run('-e', 'a', '-p', 'b', '-f', 'csv');
+    expect(printed(stdout)).toBe(users);
+    stdout.mockClear();
+    await run('-e', 'a', '-p', 'b', '-f', 'csv', '-s');
+    expect(printed(stdout)).toBe(
+      `${users}\n\nstatistic,value\nfollowers,1\nfollowing,3\n` +
+        `unfollowers,2\nmutual,1\nratio,${1 / 3}`,
+    );
+  });
+
+  describe('--output', () => {
+    let dir: string;
+    let file: string;
+    const save = (...args: string[]) =>
+      run('-e', 'a', '-p', 'b', '-o', file, ...args);
+    const saved = () => readFileSync(file, 'utf-8');
+
+    beforeEach(() => {
+      dir = mkdtempSync(path.join(os.tmpdir(), 'insta-cli-'));
+      file = path.join(dir, 'results');
+      stopOnExit();
+    });
+    afterEach(() => rmSync(dir, { recursive: true }));
+
+    it.each([
+      ['text', 'my notes'],
+      ['other JSON', '{"unfollowers": 3}'],
+      ['a CSV of the user', 'username,type\nbob,friend\n'],
+      ['notes under an export', 'username,type\nbob,unfollower\n\nmy notes'],
+    ])('refuses to replace %s, before any request', async (_name, content) => {
+      writeFileSync(file, content);
+      await expect(save()).rejects.toThrow('exit 1');
+      expect(printed(stderr)).toContain('--force');
+      expect(getUnfollowersMock).not.toHaveBeenCalled();
+      expect(saved()).toBe(content);
+
+      await save('--force');
+      expect(JSON.parse(saved()).unfollowers).toHaveLength(2);
+    });
+
+    it('replaces its own exports and an empty file', async () => {
+      writeFileSync(file, '');
+      for (const args of [
+        ['-f', 'csv'],
+        ['-f', 'csv', '-s'],
+        ['-f', 'json'],
+        ['-f', 'text'],
+        ['-f', 'csv'],
+      ]) {
+        await save(...args);
+      }
+      expect(saved()).toBe('username,type\nbob,unfollower\nalice,unfollower');
+      expect(readdirSync(dir)).toEqual(['results']);
+    });
+
+    it('refuses a folder, and a file in a folder that does not exist', async () => {
+      mkdirSync(file);
+      await expect(save()).rejects.toThrow('exit 1');
+      file = path.join(dir, 'missing', 'results');
+      await expect(save()).rejects.toThrow('exit 1');
+      expect(printed(stderr)).toContain('does not exist');
+      expect(getUnfollowersMock).not.toHaveBeenCalled();
+    });
+
+    it('keeps a file that appeared during the check', async () => {
+      getUnfollowersMock.mockImplementation(async () => {
+        writeFileSync(file, 'my notes');
+        return { unfollowers: [], stats: { ratio: 0 } };
+      });
+      await expect(save('-f', 'json')).rejects.toThrow('exit 1');
+      expect(saved()).toBe('my notes');
+      expect(printed(stderr)).toContain('Results not saved');
+    });
+
+    it('writes through a link', async () => {
+      const link = path.join(dir, 'link');
+      writeFileSync(file, '');
+      symlinkSync(file, link);
+      await run('-e', 'a', '-p', 'b', '-o', link);
+      expect(JSON.parse(saved()).unfollowers).toHaveLength(2);
+    });
   });
 
   it.each(['0', '-5', 'abc', '1.5'])('refuses --limit %s', async (limit) => {
