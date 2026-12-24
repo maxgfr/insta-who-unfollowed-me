@@ -160,6 +160,23 @@ describe('runCommand', () => {
         expect.anything(),
       );
     });
+
+    it.each([
+      ['Ctrl+C', {}],
+      ['an empty code', { code: ' ' }],
+    ])('gives up a login on %s at the code prompt', async (_name, answer) => {
+      stopOnExit();
+      promptsMock.mockResolvedValue(answer);
+      let code: string | undefined;
+      getUnfollowersMock.mockImplementation(async (_email, _password, opts) => {
+        // An empty code would keep the login asking again for minutes
+        code = await opts.onPrompt('Instagram sent a code.');
+      });
+      await expect(run('-e', 'a', '-p', 'b')).rejects.toThrow('exit 1');
+      expect(code).toBeUndefined();
+      expect(getUnfollowersMock).toHaveBeenCalledTimes(1);
+      expect(printed(stderr)).toContain('No verification code was provided.');
+    });
   });
 
   it('does not present a partial check as a full one', async () => {

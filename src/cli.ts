@@ -97,8 +97,10 @@ async function promptUser(
  * controlling terminal so it works even when stdin is piped. The code is masked:
  * it opens the account as much as the password does.
  *
- * @returns The trimmed code, or an empty string if the user submitted nothing.
- * @throws {InstagramError} CHALLENGE_REQUIRED when there is no terminal to ask in.
+ * @returns The trimmed code, never empty.
+ * @throws {InstagramError} CHALLENGE_REQUIRED when there is no terminal to ask
+ * in, or when the user gives no code (Ctrl+C included): sent on empty, it would
+ * keep the login waiting and asking again for minutes.
  */
 async function promptCode(message: string): Promise<string> {
   const input = getInteractiveInput();
@@ -119,7 +121,14 @@ async function promptCode(message: string): Promise<string> {
       stdin: input.stream,
       stdout: promptOutput(),
     });
-    return (code || '').toString().trim();
+    const answer = (code || '').toString().trim();
+    if (!answer) {
+      throw new InstagramError(
+        'No verification code was provided.',
+        InstagramErrorType.CHALLENGE_REQUIRED,
+      );
+    }
+    return answer;
   } finally {
     input.close();
   }
