@@ -78,11 +78,15 @@ function promptOutput(): NodeJS.WriteStream {
     : process.stderr;
 }
 
+/** Asks for the credentials that were not given, and only those. */
 async function promptUser(
   stdin: NodeJS.ReadStream,
+  known: PromptResult,
 ): Promise<Partial<PromptResult>> {
   const { email, password } = await prompts(
-    questions.map((q) => ({ ...q, stdin, stdout: promptOutput() })),
+    questions
+      .filter(({ name }) => !known[name as keyof PromptResult])
+      .map((q) => ({ ...q, stdin, stdout: promptOutput() })),
   );
   return { email, password };
 }
@@ -410,7 +414,10 @@ async function processUserInformations(options: CliOptions) {
     }
 
     try {
-      const prompted = await promptUser(input.stream);
+      const prompted = await promptUser(input.stream, {
+        email,
+        password,
+      });
       if (!finalEmail) finalEmail = prompted.email || '';
       if (!finalPassword) finalPassword = prompted.password || '';
     } finally {

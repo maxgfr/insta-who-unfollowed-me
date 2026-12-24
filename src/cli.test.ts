@@ -9,12 +9,15 @@ import {
 } from 'fs';
 import os from 'os';
 import path from 'path';
+import prompts from 'prompts';
 import { runCommand, securePasswordPromptError } from './cli';
 import { getUnfollowers } from './insta';
 
 jest.mock('./insta', () => ({ getUnfollowers: jest.fn() }));
+jest.mock('prompts', () => jest.fn());
 
 const getUnfollowersMock = getUnfollowers as jest.Mock;
+const promptsMock = prompts as unknown as jest.Mock;
 
 describe('securePasswordPromptError', () => {
   it('returns null when a password prompt is not needed (even with no interactive input)', () => {
@@ -115,6 +118,49 @@ describe('runCommand', () => {
     jest.spyOn(process, 'exit').mockImplementation((code) => {
       throw new Error(`exit ${code}`);
     });
+
+  describe('in a terminal', () => {
+    const original = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
+    const { INSTA_EMAIL, INSTA_PASSWORD } = process.env;
+
+    beforeEach(() => {
+      delete process.env.INSTA_EMAIL;
+      delete process.env.INSTA_PASSWORD;
+      promptsMock.mockReset();
+      Object.defineProperty(process.stdin, 'isTTY', {
+        value: true,
+        configurable: true,
+      });
+    });
+    afterEach(() => {
+      if (INSTA_EMAIL !== undefined) process.env.INSTA_EMAIL = INSTA_EMAIL;
+      if (INSTA_PASSWORD !== undefined)
+        process.env.INSTA_PASSWORD = INSTA_PASSWORD;
+      if (original) Object.defineProperty(process.stdin, 'isTTY', original);
+      else delete (process.stdin as { isTTY?: boolean }).isTTY;
+    });
+
+    it.each([
+      ['both', [], ['email', 'password']],
+      ['the password', ['-e', 'me@example.com'], ['password']],
+      ['the email', ['-p', 'made-up'], ['email']],
+    ])('asks only for what is missing: %s', async (_name, args, asked) => {
+      promptsMock.mockResolvedValue({
+        email: 'me@example.com',
+        password: 'made-up',
+      });
+      await run(...args);
+      const names = promptsMock.mock.calls.flatMap(([list]) =>
+        list.map(({ name }: { name: string }) => name),
+      );
+      expect(names).toEqual(asked);
+      expect(getUnfollowersMock).toHaveBeenCalledWith(
+        'me@example.com',
+        'made-up',
+        expect.anything(),
+      );
+    });
+  });
 
   it('does not present a partial check as a full one', async () => {
     getUnfollowersMock.mockResolvedValue({
