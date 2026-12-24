@@ -183,7 +183,7 @@ function convertToCSV(result: UnfollowerResult, stats = false): string {
   return lines.join('\n');
 }
 
-/** Whether the content of a file is a JSON or CSV export of this tool. */
+/** Whether a file holds a JSON or CSV export of this tool, and nothing else. */
 function isExport(content: string): boolean {
   const [header, ...rows] = content.trimEnd().split(/\r?\n/);
   if (header === CSV_HEADER) {
@@ -191,12 +191,20 @@ function isExport(content: string): boolean {
     const users = end === -1 ? rows : rows.slice(0, end);
     return (
       users.every((row) => /^[^,]+,unfollower$/.test(row)) &&
-      (end === -1 || rows[end + 1] === 'statistic,value')
+      (end === -1 ||
+        (rows[end + 1] === 'statistic,value' &&
+          rows.slice(end + 2).every((row) => /^[a-z]+,[^\s,]*$/i.test(row))))
     );
   }
   try {
     const data = JSON.parse(content);
-    return Array.isArray(data.unfollowers) && 'followers' in data.stats;
+    return (
+      Array.isArray(data.unfollowers) &&
+      'followers' in data.stats &&
+      Object.keys(data).every((key) =>
+        ['unfollowers', 'partial', 'stats'].includes(key),
+      )
+    );
   } catch {
     return false;
   }

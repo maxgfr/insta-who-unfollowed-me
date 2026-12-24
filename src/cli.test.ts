@@ -240,6 +240,14 @@ describe('runCommand', () => {
       ['other JSON', '{"unfollowers": 3}'],
       ['a CSV of the user', 'username,type\nbob,friend\n'],
       ['notes under an export', 'username,type\nbob,unfollower\n\nmy notes'],
+      [
+        'notes under the statistics',
+        'username,type\nbob,unfollower\n\nstatistic,value\nratio,0.5\nmy notes',
+      ],
+      [
+        'notes in a JSON export',
+        '{"unfollowers": ["bob"], "stats": {"followers": 1}, "notes": "mine"}',
+      ],
     ])('refuses to replace %s, before any request', async (_name, content) => {
       writeFileSync(file, content);
       await expect(save()).rejects.toThrow('exit 1');
